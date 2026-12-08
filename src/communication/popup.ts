@@ -4,6 +4,9 @@ import { BaseCommunicator } from "./base";
 const POPUP_WIDTH = 420;
 const POPUP_HEIGHT = 540;
 const POPUP_READY_RETRY_MS = 100;
+const POPUP_READY_TIMEOUT_MS = 30_000;
+const POPUP_CLOSED_ERROR = "Request rejected: Popup closed";
+const POPUP_READY_TIMEOUT_ERROR = "Request rejected: Popup handshake timed out";
 
 interface PopupHandshake {
   popup: Window;
@@ -12,6 +15,7 @@ interface PopupHandshake {
   reject: (error: Error) => void;
   listener: (event: MessageEvent<ConfigMessage>) => void;
   retry: number | null;
+  timeout: number | null;
   promiseSettled: boolean;
   disposed: boolean;
 }
@@ -114,6 +118,7 @@ export class PopupCommunicator extends BaseCommunicator {
       reject: rejectHandshake,
       listener: () => {},
       retry: null,
+      timeout: null,
       promiseSettled: false,
       disposed: false,
     };
@@ -146,6 +151,13 @@ export class PopupCommunicator extends BaseCommunicator {
       () => this.sendPopupReady(handshake),
       POPUP_READY_RETRY_MS
     );
+    handshake.timeout = window.setTimeout(() => {
+      // A timeout callback may already be queued when PopupLoaded clears it.
+      // Do not let that stale callback close a successfully loaded popup.
+      if (!handshake.promiseSettled) {
+        this.failHandshake(handshake, POPUP_READY_TIMEOUT_ERROR);
+      }
+    }, POPUP_READY_TIMEOUT_MS);
     this.sendPopupReady(handshake);
 
     const loadedPopup = await handshake.promise;
@@ -176,10 +188,14 @@ export class PopupCommunicator extends BaseCommunicator {
 
     handshake.promiseSettled = true;
     this.stopHandshakeRetry(handshake);
+    this.stopHandshakeTimeout(handshake);
     handshake.resolve(handshake.popup);
   }
 
-  private failHandshake(handshake: PopupHandshake): void {
+  private failHandshake(
+    handshake: PopupHandshake,
+    errorMessage = POPUP_CLOSED_ERROR
+  ): void {
     if (handshake.disposed) {
       return;
     }
@@ -191,11 +207,11 @@ export class PopupCommunicator extends BaseCommunicator {
 
     if (isCurrentPopup) {
       this.popup = null;
-      this.clearAllListeners("Request rejected: Popup closed");
+      this.clearAllListeners(errorMessage);
     }
 
     if (shouldReject) {
-      handshake.reject(new Error("Request rejected: Popup closed"));
+      handshake.reject(new Error(errorMessage));
     }
   }
 
@@ -203,6 +219,7 @@ export class PopupCommunicator extends BaseCommunicator {
     handshake.disposed = true;
     window.removeEventListener("message", handshake.listener);
     this.stopHandshakeRetry(handshake);
+    this.stopHandshakeTimeout(handshake);
     if (this.popupHandshake === handshake) {
       this.popupHandshake = null;
     }
@@ -215,6 +232,13 @@ export class PopupCommunicator extends BaseCommunicator {
     }
   }
 
+  private stopHandshakeTimeout(handshake: PopupHandshake): void {
+    if (handshake.timeout !== null) {
+      window.clearTimeout(handshake.timeout);
+      handshake.timeout = null;
+    }
+  }
+
   /**
    * 断开连接并关闭弹窗
    */
@@ -224,12 +248,12 @@ export class PopupCommunicator extends BaseCommunicator {
       const shouldReject = !handshake.promiseSettled;
       this.cleanupHandshake(handshake);
       if (shouldReject) {
-        handshake.reject(new Error("Request rejected: Popup closed"));
+        handshake.reject(new Error(POPUP_CLOSED_ERROR));
       }
     }
 
     closePopup(this.popup);
     this.popup = null;
-    this.clearAllListeners("Request rejected: Popup closed");
+    this.clearAllListeners(POPUP_CLOSED_ERROR);
   };
 }
