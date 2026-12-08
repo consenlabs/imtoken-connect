@@ -5,6 +5,17 @@ const POPUP_WIDTH = 420;
 const POPUP_HEIGHT = 540;
 const POPUP_READY_RETRY_MS = 100;
 
+interface PopupHandshake {
+  popup: Window;
+  promise: Promise<Window>;
+  resolve: (popup: Window) => void;
+  reject: (error: Error) => void;
+  listener: (event: MessageEvent<ConfigMessage>) => void;
+  retry: number | null;
+  promiseSettled: boolean;
+  disposed: boolean;
+}
+
 export function openPopup(url: URL): Window {
   const left = (window.innerWidth - POPUP_WIDTH) / 2 + window.screenX;
   const top = (window.innerHeight - POPUP_HEIGHT) / 2 + window.screenY;
@@ -38,8 +49,7 @@ export function closePopup(popup: Window | null): void {
 export class PopupCommunicator extends BaseCommunicator {
   private readonly url: URL;
   private popup: Window | null = null;
-  private popupLoadPromise: Promise<Window> | null = null;
-  private popupReadyRetry: number | null = null;
+  private popupHandshake: PopupHandshake | null = null;
 
   constructor(url: string) {
     super();
@@ -78,51 +88,67 @@ export class PopupCommunicator extends BaseCommunicator {
     if (this.popup && !this.popup.closed) {
       // 如果弹窗已存在但未聚焦，重新聚焦
       this.popup.focus();
-      return this.popupLoadPromise ?? this.popup;
+      return this.popupHandshake?.promise ?? this.popup;
     }
 
-    this.popup = openPopup(this.url);
-    const popup = this.popup;
+    // A user can close a popup and retry before the close-poll interval runs.
+    // Settle that popup's handshake before replacing the shared popup field.
+    if (this.popupHandshake) {
+      this.failHandshake(this.popupHandshake);
+    }
+
+    const popup = openPopup(this.url);
+    this.popup = popup;
+
+    let resolveHandshake!: (popup: Window) => void;
+    let rejectHandshake!: (error: Error) => void;
+    const promise = new Promise<Window>((resolve, reject) => {
+      resolveHandshake = resolve;
+      rejectHandshake = reject;
+    });
+
+    const handshake: PopupHandshake = {
+      popup,
+      promise,
+      resolve: resolveHandshake,
+      reject: rejectHandshake,
+      listener: () => {},
+      retry: null,
+      promiseSettled: false,
+      disposed: false,
+    };
+
+    handshake.listener = (event: MessageEvent<ConfigMessage>): void => {
+      if (
+        handshake.disposed ||
+        event.origin !== this.url.origin ||
+        event.source !== handshake.popup
+      ) {
+        return;
+      }
+
+      if (event.data?.event === "PopupLoaded") {
+        this.resolveHandshake(handshake);
+      } else if (event.data?.event === "PopupUnload") {
+        this.failHandshake(handshake);
+      }
+    };
+
+    this.popupHandshake = handshake;
+    window.addEventListener("message", handshake.listener);
 
     // Register both listeners before telling the popup it is ready. The popup
     // can respond immediately when it already has a referrer, while a popup
     // opened with Referrer-Policy: no-referrer needs this explicit handshake.
-    const popupLoaded = this.onMessage<ConfigMessage>(
-      ({ event }) => event === "PopupLoaded"
-    );
-
-    // 监听弹窗关闭事件
-    const popupUnloaded = this.onMessage<ConfigMessage>(
-      ({ event }) => event === "PopupUnload"
-    ).then(() => {
-      this.disconnect();
-      throw new Error("Request rejected: Popup closed");
-    });
-
-    const sendPopupReady = (): void => {
-      if (popup.closed) {
-        this.disconnect();
-        return;
-      }
-      popup.postMessage({ event: "PopupReady" }, this.url.origin);
-    };
-
     // The wallet listener may not be registered when the popup is first
     // opened. Retry only until it confirms readiness or the popup closes.
-    sendPopupReady();
-    this.popupReadyRetry = window.setInterval(
-      sendPopupReady,
+    handshake.retry = window.setInterval(
+      () => this.sendPopupReady(handshake),
       POPUP_READY_RETRY_MS
     );
+    this.sendPopupReady(handshake);
 
-    this.popupLoadPromise = Promise.race([popupLoaded, popupUnloaded])
-      .then(() => popup)
-      .finally(() => {
-        this.stopPopupReadyRetry();
-        this.popupLoadPromise = null;
-      });
-
-    const loadedPopup = await this.popupLoadPromise;
+    const loadedPopup = await handshake.promise;
     if (!this.popup || this.popup !== loadedPopup || loadedPopup.closed) {
       throw new Error("Internal error: Popup is null");
     }
@@ -130,10 +156,62 @@ export class PopupCommunicator extends BaseCommunicator {
     return loadedPopup;
   }
 
-  private stopPopupReadyRetry(): void {
-    if (this.popupReadyRetry !== null) {
-      window.clearInterval(this.popupReadyRetry);
-      this.popupReadyRetry = null;
+  private sendPopupReady(handshake: PopupHandshake): void {
+    if (handshake.disposed || handshake.promiseSettled) {
+      return;
+    }
+
+    if (handshake.popup.closed) {
+      this.failHandshake(handshake);
+      return;
+    }
+
+    handshake.popup.postMessage({ event: "PopupReady" }, this.url.origin);
+  }
+
+  private resolveHandshake(handshake: PopupHandshake): void {
+    if (handshake.disposed || handshake.promiseSettled) {
+      return;
+    }
+
+    handshake.promiseSettled = true;
+    this.stopHandshakeRetry(handshake);
+    handshake.resolve(handshake.popup);
+  }
+
+  private failHandshake(handshake: PopupHandshake): void {
+    if (handshake.disposed) {
+      return;
+    }
+
+    const isCurrentPopup = this.popup === handshake.popup;
+    const shouldReject = !handshake.promiseSettled;
+    this.cleanupHandshake(handshake);
+    closePopup(handshake.popup);
+
+    if (isCurrentPopup) {
+      this.popup = null;
+      this.clearAllListeners("Request rejected: Popup closed");
+    }
+
+    if (shouldReject) {
+      handshake.reject(new Error("Request rejected: Popup closed"));
+    }
+  }
+
+  private cleanupHandshake(handshake: PopupHandshake): void {
+    handshake.disposed = true;
+    window.removeEventListener("message", handshake.listener);
+    this.stopHandshakeRetry(handshake);
+    if (this.popupHandshake === handshake) {
+      this.popupHandshake = null;
+    }
+  }
+
+  private stopHandshakeRetry(handshake: PopupHandshake): void {
+    if (handshake.retry !== null) {
+      window.clearInterval(handshake.retry);
+      handshake.retry = null;
     }
   }
 
@@ -141,8 +219,15 @@ export class PopupCommunicator extends BaseCommunicator {
    * 断开连接并关闭弹窗
    */
   public disconnect = (): void => {
-    this.stopPopupReadyRetry();
-    this.popupLoadPromise = null;
+    const handshake = this.popupHandshake;
+    if (handshake && !handshake.disposed) {
+      const shouldReject = !handshake.promiseSettled;
+      this.cleanupHandshake(handshake);
+      if (shouldReject) {
+        handshake.reject(new Error("Request rejected: Popup closed"));
+      }
+    }
+
     closePopup(this.popup);
     this.popup = null;
     this.clearAllListeners("Request rejected: Popup closed");
