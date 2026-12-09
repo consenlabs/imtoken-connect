@@ -245,8 +245,6 @@ pnpm build
 pnpm clean
 ```
 
-[Maintainer guide to npm releases](https://github.com/consenlabs/imtoken-connect/blob/main/docs/releasing.md)
-
 ## 📝 FAQ
 
 ### 1. How to decide which Provider to use?

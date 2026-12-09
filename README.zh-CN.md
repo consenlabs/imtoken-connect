@@ -244,8 +244,6 @@ pnpm build
 pnpm clean
 ```
 
-[维护者 npm 发布指南](https://github.com/consenlabs/imtoken-connect/blob/main/docs/releasing.zh-CN.md)
-
 ## 📝 常见问题
 
 ### 1. 如何判断使用哪个 Provider？
