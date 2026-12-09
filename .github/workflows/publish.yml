@@ -1,0 +1,98 @@
+name: Publish SDK to npm
+
+on:
+  push:
+    tags: ['v*.*.*-*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      integrity: ${{ steps.pack.outputs.integrity }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check release tag against main and package.json
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          version=$(jq -er 'select(.name == "@consenlabs/imtoken-connect") | .version' package.json)
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ||
+                "$GITHUB_REF_NAME" != "v${version}-${commit:0:7}" ]]; then
+            echo "::error::Release tag must match the stable package version and the first seven commit digits."
+            exit 1
+          fi
+          git merge-base --is-ancestor "$commit" refs/remotes/origin/main || {
+            echo "::error::The release commit must be on main."
+            exit 1
+          }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+
+      - name: Install dependencies, build and test
+        run: |
+          npm install --global pnpm@9.15.9 --ignore-scripts
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm test
+
+      - name: Pack the tested build
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm pkg set "gitHead=$(git rev-parse HEAD)"
+          mkdir "$RUNNER_TEMP/sdk-release"
+          npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/sdk-release" |
+            jq -er '.[0].integrity | "integrity=\(.)"' >> "$GITHUB_OUTPUT"
+
+      - name: Upload npm tarball
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-package-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sdk-release/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: npm-release
+    concurrency:
+      group: npm-publish-imtoken-connect
+      queue: max
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/sdk-release
+          merge-multiple: true
+      - name: Publish and verify the exact tarball
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          EXPECTED_INTEGRITY: ${{ needs.build.outputs.integrity }}
+        run: bash .github/scripts/publish-release.sh

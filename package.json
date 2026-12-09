@@ -11,6 +11,10 @@
       "require": "./dist/index.js"
     }
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/consenlabs/imtoken-connect.git"
+  },
   "files": [
     "dist"
   ],

@@ -244,6 +244,19 @@ pnpm build
 pnpm clean
 ```
 
+### 发布到 npm
+
+版本 PR 合入 `main` 后，仓库管理员在该合并提交上创建并推送 `v<版本>-<提交 SHA 前 7 位>` 标签。例如版本 `1.0.2` 对应的标签形如 `v1.0.2-abc1234`。在干净的检出目录切到要发布的合并提交后执行：
+
+```bash
+version=$(node -p "require('./package.json').version")
+commit=$(git rev-parse HEAD)
+tag="v${version}-${commit:0:7}"
+git tag "$tag" "$commit" && git push origin "refs/tags/$tag"
+```
+
+`publish.yml` 校验标签、运行测试并发布构建产物。请在 Actions 中确认 npm 的 `latest` 和包的完整性均已通过校验。若发布后的核验失败，可重跑原工作流。
+
 ## 📝 常见问题
 
 ### 1. 如何判断使用哪个 Provider？
