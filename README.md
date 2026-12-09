@@ -245,6 +245,19 @@ pnpm build
 pnpm clean
 ```
 
+### Publish to npm
+
+After the version PR merges into `main`, a repository administrator can publish by pushing a tag in the form `v<version>-<first 7 characters of the commit SHA>`, for example `v1.0.2-abc1234`. Run these commands from a clean checkout of the merge commit you intend to release.
+
+```bash
+version=$(node -p "require('./package.json').version")
+commit=$(git rev-parse HEAD)
+tag="v${version}-${commit:0:7}"
+git tag "$tag" "$commit" && git push origin "refs/tags/$tag"
+```
+
+The `publish.yml` workflow validates the tag, builds and tests the SDK, then publishes the tested tarball. Check the Actions run to confirm that npm's `latest` points to the expected version and the published tarball matches the build. If post-publish verification fails, rerun the original workflow run.
+
 ## 📝 FAQ
 
 ### 1. How to decide which Provider to use?
