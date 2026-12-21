@@ -48,7 +48,11 @@ export class ImTokenWebProvider extends BaseProvider implements IProvider {
       if (chosenUrl && IMTOKEN_WEB_URLS.includes(chosenUrl)) {
         setSessionStorage(getKey("url"), chosenUrl);
       } else {
-        chosenUrl = getSessionStorage(getKey("url")) ?? defaultUrl;
+        const savedUrl = getSessionStorage(getKey("url"));
+        chosenUrl =
+          typeof savedUrl === "string" && IMTOKEN_WEB_URLS.includes(savedUrl)
+            ? savedUrl
+            : defaultUrl;
       }
       popupCommunicator = new PopupCommunicator(`${chosenUrl}/wallet`);
       communicator = popupCommunicator;
