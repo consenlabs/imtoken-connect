@@ -28,7 +28,6 @@ export const IMTOKEN_WEB_URLS: readonly string[] = [
   "https://web.token.im/",
   "https://web.qianbao.io/",
   "https://web.imstaging.works/",
-  "http://localhost:3000/",
 ];
 
 /**
