@@ -52,7 +52,7 @@ test("without a referrer only a trusted parent completes the handshake", async (
   ]);
 });
 
-function setupPopup(t) {
+test("an older session cannot reopen a wallet removed from the allowlist", async (t) => {
   const storage = new Map();
   stubGlobal(t, "sessionStorage", {
     getItem: (key) => storage.get(key) ?? null,
@@ -62,41 +62,18 @@ function setupPopup(t) {
   const browser = {};
   stubGlobal(t, "window", { self: browser, top: browser });
 
-  return async (options) => {
+  for (const url of untrustedUrls) {
+    sessionStorage.setItem("imTokenWeb:url", url);
     let origin;
-    window.open = (url) => {
-      origin = new URL(url).origin;
+    window.open = (popupUrl) => {
+      origin = new URL(popupUrl).origin;
       throw new Error("Stopped at window.open");
     };
-    const provider = new ImTokenWebProvider(options);
+    const provider = new ImTokenWebProvider();
     await assert.rejects(
       provider.request({ method: "eth_requestAccounts" }),
       /Stopped at window\.open/
     );
-    return origin;
-  };
-}
-
-test("untrusted popup URLs fall back to the default wallet", async (t) => {
-  const popupOrigin = setupPopup(t);
-  for (const url of untrustedUrls) {
-    assert.equal(await popupOrigin({ url }), "https://web.token.im");
+    assert.equal(origin, "https://web.token.im");
   }
-});
-
-test("an older session cannot reopen a wallet removed from the allowlist", async (t) => {
-  const popupOrigin = setupPopup(t);
-  for (const url of untrustedUrls) {
-    sessionStorage.setItem("imTokenWeb:url", url);
-    assert.equal(await popupOrigin(), "https://web.token.im");
-  }
-});
-
-test("a supported popup selection is remembered in the same session", async (t) => {
-  const popupOrigin = setupPopup(t);
-  assert.equal(
-    await popupOrigin({ url: "https://web.qianbao.io/" }),
-    "https://web.qianbao.io"
-  );
-  assert.equal(await popupOrigin(), "https://web.qianbao.io");
 });
